@@ -31,12 +31,27 @@ jobs:
           src/masterping
           ./
 
-    - name: Build (release)
+    - name: Configure
       run: |
         mkdir release
         cd release
         cmake -A x64 -DEXCEPTION_HANDLING=ON -DVULKAN=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=. ..
-        cmake --build . --config Release --target everything
+
+    - name: Build (release)
+      shell: pwsh
+      run: |
+        cd release
+        cmake --build . --config Release --target everything 2>&1 | Tee-Object -FilePath build.log
+        $code = $LASTEXITCODE
+        if ($code -ne 0) {
+          $errs = Select-String -Path build.log -Pattern 'error|fatal|FAILED|failed' | Select-Object -First 12
+          foreach ($e in $errs) {
+            $msg = ($e.Line -replace '[\r\n%]', ' ')
+            if ($msg.Length -gt 400) { $msg = $msg.Substring(0, 400) }
+            Write-Host "::error title=build::$msg"
+          }
+          exit $code
+        }
 
     - name: Package
       run: |

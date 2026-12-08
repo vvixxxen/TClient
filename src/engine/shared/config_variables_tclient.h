@@ -243,6 +243,14 @@ MACRO_CONFIG_INT(TcAnimateWheelTime, tc_animate_wheel_time, 80, 0, 1000, CFGFLAG
 MACRO_CONFIG_INT(TcPetShow, tc_pet_show, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Show a pet")
 MACRO_CONFIG_STR(TcPetSkin, tc_pet_skin, 24, "twinbop", CFGFLAG_CLIENT | CFGFLAG_SAVE | CFGFLAG_INSENSITIVE, "Pet skin")
 MACRO_CONFIG_INT(TcPetSize, tc_pet_size, 60, 10, 500, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Size of the pet as a percentage of a normal player")
+MACRO_CONFIG_INT(TcBot, tc_bot, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable the dummy helper bot (controls your own dummy)")
+MACRO_CONFIG_INT(TcBotChat, tc_bot_chat, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Accept bot commands from your own chat messages")
+MACRO_CONFIG_STR(TcBotPrefix, tc_bot_prefix, 8, "!", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Prefix of bot chat commands")
+MACRO_CONFIG_INT(TcBotAuto, tc_bot_auto, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Bot acts on its own when it has no task")
+MACRO_CONFIG_INT(TcBotAutoFollow, tc_bot_auto_follow, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Bot follows you on its own")
+MACRO_CONFIG_INT(TcBotAutoRescue, tc_bot_auto_rescue, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Bot pulls you out of freeze on its own")
+MACRO_CONFIG_INT(TcBotIdleFun, tc_bot_idle_fun, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Bot looks around and hops while idle")
+MACRO_CONFIG_INT(TcBotFollowDistance, tc_bot_follow_distance, 160, 64, 600, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Distance at which the bot starts following you")
 MACRO_CONFIG_INT(TcPetAlpha, tc_pet_alpha, 90, 10, 100, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Alpha of pet (100 = fully opaque, 50 = half transparent)")
 
 // Change name near finish

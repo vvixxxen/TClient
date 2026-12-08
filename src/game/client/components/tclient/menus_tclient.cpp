@@ -22,6 +22,7 @@
 #include <game/client/components/sounds.h>
 #include <game/client/components/tclient/bindchat.h>
 #include <game/client/components/tclient/bindwheel.h>
+#include <game/client/components/tclient/bot.h>
 #include <game/client/components/tclient/trails.h>
 #include <game/client/gameclient.h>
 #include <game/client/render.h>
@@ -43,6 +44,7 @@ enum
 	TCLIENT_TAB_WARLIST,
 	TCLIENT_TAB_BINDCHAT,
 	TCLIENT_TAB_STATUSBAR,
+	TCLIENT_TAB_BOT,
 	TCLIENT_TAB_INFO,
 	NUMBER_OF_TCLIENT_TABS
 };
@@ -341,6 +343,7 @@ void CMenus::RenderSettingsTClient(CUIRect MainView)
 		TCLocalize("War List"),
 		TCLocalize("Chat Binds"),
 		TCLocalize("Status Bar"),
+		TCLocalize("Bot"),
 		TCLocalize("Info")};
 
 	for(int Tab = 0; Tab < NUMBER_OF_TCLIENT_TABS; ++Tab)
@@ -367,6 +370,8 @@ void CMenus::RenderSettingsTClient(CUIRect MainView)
 		RenderSettingsTClientWarList(MainView);
 	if(s_CurCustomTab == TCLIENT_TAB_STATUSBAR)
 		RenderSettingsTClientStatusBar(MainView);
+	if(s_CurCustomTab == TCLIENT_TAB_BOT)
+		RenderSettingsTClientBot(MainView);
 	if(s_CurCustomTab == TCLIENT_TAB_INFO)
 		RenderSettingsTClientInfo(MainView);
 }
@@ -2132,6 +2137,83 @@ void CMenus::RenderSettingsTClientStatusBar(CUIRect MainView)
 		s_SelectedItem = std::max(-1, s_SelectedItem);
 }
 
+void CMenus::RenderSettingsTClientBot(CUIRect MainView)
+{
+	CUIRect LeftView, RightView, Button, Label;
+	MainView.HSplitTop(MarginSmall, nullptr, &MainView);
+	MainView.VSplitMid(&LeftView, &RightView, MarginBetweenViews);
+	LeftView.VSplitLeft(MarginSmall, nullptr, &LeftView);
+	RightView.VSplitRight(MarginSmall, &RightView, nullptr);
+
+	// Left: on/off, status, commands
+	LeftView.HSplitTop(HeadlineHeight, &Label, &LeftView);
+	Ui()->DoLabel(&Label, TCLocalize("Dummy Bot"), HeadlineFontSize, TEXTALIGN_ML);
+	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
+
+	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBot, TCLocalize("Enable bot (controls your own dummy)"), &g_Config.m_TcBot, &LeftView, LineSize);
+
+	char aBuf[256];
+	const char *pState = !g_Config.m_TcBot ? TCLocalize("Disabled") :
+						 !GameClient()->m_Bot.Ready() ? TCLocalize("Waiting: connect your dummy first") :
+										TCLocalize(GameClient()->m_Bot.ModeName());
+	str_format(aBuf, sizeof(aBuf), "%s: %s", TCLocalize("Status"), pState);
+	LeftView.HSplitTop(LineSize, &Label, &LeftView);
+	Ui()->DoLabel(&Label, aBuf, FontSize, TEXTALIGN_ML);
+	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
+
+	static CButtonContainer s_ComeButton, s_FollowButton, s_StayButton, s_FreeButton, s_StopButton;
+	CUIRect ButtonLeft, ButtonRight;
+	const ColorRGBA ButtonColor(0.0f, 0.0f, 0.0f, 0.25f);
+
+	LeftView.HSplitTop(LineSize * 2.0f, &Button, &LeftView);
+	Button.VSplitMid(&ButtonLeft, &ButtonRight, MarginSmall);
+	if(DoButtonLineSize_Menu(&s_ComeButton, TCLocalize("Come here"), 0, &ButtonLeft, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.SetMode(CBot::MODE_COME);
+	if(DoButtonLineSize_Menu(&s_FollowButton, TCLocalize("Follow me"), 0, &ButtonRight, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.SetMode(CBot::MODE_FOLLOW);
+
+	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
+	LeftView.HSplitTop(LineSize * 2.0f, &Button, &LeftView);
+	Button.VSplitMid(&ButtonLeft, &ButtonRight, MarginSmall);
+	if(DoButtonLineSize_Menu(&s_FreeButton, TCLocalize("Pull me out of freeze"), 0, &ButtonLeft, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.ExecuteCommand("free");
+	if(DoButtonLineSize_Menu(&s_StayButton, TCLocalize("Stay"), 0, &ButtonRight, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.SetMode(CBot::MODE_STAY);
+
+	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
+	LeftView.HSplitTop(LineSize * 2.0f, &Button, &LeftView);
+	if(DoButtonLineSize_Menu(&s_StopButton, TCLocalize("Cancel task"), 0, &Button, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.SetMode(CBot::MODE_IDLE);
+
+	LeftView.HSplitTop(MarginSmall * 2.0f, nullptr, &LeftView);
+	LeftView.HSplitTop(LineSize, &Label, &LeftView);
+	str_format(aBuf, sizeof(aBuf), "%s %scome  %sfollow  %sstay  %sfree  %sstop", TCLocalize("Chat commands:"), g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix);
+	Ui()->DoLabel(&Label, aBuf, FontSize, TEXTALIGN_ML);
+	LeftView.HSplitTop(LineSize, &Label, &LeftView);
+	Ui()->DoLabel(&Label, TCLocalize("Console: tc_bot <come|follow|stay|free|stop>  (can be bound to a key)"), FontSize, TEXTALIGN_ML);
+
+	// Right: behaviour
+	RightView.HSplitTop(HeadlineHeight, &Label, &RightView);
+	Ui()->DoLabel(&Label, TCLocalize("Behaviour"), HeadlineFontSize, TEXTALIGN_ML);
+	RightView.HSplitTop(MarginSmall, nullptr, &RightView);
+
+	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotChat, TCLocalize("Accept commands from my chat messages"), &g_Config.m_TcBotChat, &RightView, LineSize);
+	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotAuto, TCLocalize("Act on its own"), &g_Config.m_TcBotAuto, &RightView, LineSize);
+	if(g_Config.m_TcBotAuto)
+	{
+		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotAutoFollow, TCLocalize("Follow me automatically"), &g_Config.m_TcBotAutoFollow, &RightView, LineSize);
+		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotAutoRescue, TCLocalize("Pull me out of freeze automatically"), &g_Config.m_TcBotAutoRescue, &RightView, LineSize);
+		DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotIdleFun, TCLocalize("Look around and hop when idle"), &g_Config.m_TcBotIdleFun, &RightView, LineSize);
+	}
+	RightView.HSplitTop(MarginSmall, nullptr, &RightView);
+	RightView.HSplitTop(LineSize, &Button, &RightView);
+	Ui()->DoScrollbarOption(&g_Config.m_TcBotFollowDistance, &g_Config.m_TcBotFollowDistance, &Button, TCLocalize("Follow distance"), 64, 600, &CUi::ms_LinearScrollbarScale, 0, "px");
+
+	RightView.HSplitTop(MarginSmall * 2.0f, nullptr, &RightView);
+	RightView.HSplitTop(LineSize * 4.0f, &Label, &RightView);
+	Ui()->DoLabel(&Label, TCLocalize("Only you (the main player) can command the bot. Use it on your own dummy and only where bots/automation are allowed."), FontSize, TEXTALIGN_TL, {.m_MaxWidth = Label.w});
+}
+
 void CMenus::RenderSettingsTClientInfo(CUIRect MainView)
 {
 	CUIRect LeftView, RightView, Button, Label, LowerLeftView;
@@ -2286,6 +2368,7 @@ void CMenus::RenderSettingsTClientInfo(CUIRect MainView)
 		TCLocalize("War List"),
 		TCLocalize("Chat Binds"),
 		TCLocalize("Status Bar"),
+		TCLocalize("Bot"),
 		TCLocalize("Info")};
 	static int s_aShowTabs[NUMBER_OF_TCLIENT_TABS] = {};
 	for(int i = 0; i < NUMBER_OF_TCLIENT_TABS - 1; ++i)

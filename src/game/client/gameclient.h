@@ -69,6 +69,7 @@
 #include "components/tclient/bg_draw.h"
 #include "components/tclient/bindchat.h"
 #include "components/tclient/bindwheel.h"
+#include "components/tclient/bot.h"
 #include "components/tclient/custom_communities.h"
 #include "components/tclient/mod.h"
 #include "components/tclient/moving_tiles.h"
@@ -233,6 +234,7 @@ public:
 	CTrails m_Trails;
 	CTranslate m_Translate;
 	CPet m_Pet;
+	CBot m_Bot;
 	CPlayerIndicator m_PlayerIndicator;
 	COutlines m_Outlines;
 	CMumble m_Mumble;

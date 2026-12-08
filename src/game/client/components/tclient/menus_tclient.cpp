@@ -2140,6 +2140,7 @@ void CMenus::RenderSettingsTClientStatusBar(CUIRect MainView)
 void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 {
 	CUIRect LeftView, RightView, Button, Label;
+	char aBuf[256];
 	MainView.HSplitTop(MarginSmall, nullptr, &MainView);
 	MainView.VSplitMid(&LeftView, &RightView, MarginBetweenViews);
 	LeftView.VSplitLeft(MarginSmall, nullptr, &LeftView);
@@ -2147,12 +2148,12 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 
 	// Left: on/off, status, commands
 	LeftView.HSplitTop(HeadlineHeight, &Label, &LeftView);
-	Ui()->DoLabel(&Label, TCLocalize("Dummy Bot"), HeadlineFontSize, TEXTALIGN_ML);
+	str_format(aBuf, sizeof(aBuf), "%s: %s", TCLocalize("Dummy Bot"), g_Config.m_TcBotName);
+	Ui()->DoLabel(&Label, aBuf, HeadlineFontSize, TEXTALIGN_ML);
 	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
 
 	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBot, TCLocalize("Enable bot (controls your own dummy)"), &g_Config.m_TcBot, &LeftView, LineSize);
 
-	char aBuf[256];
 	const char *pState = !g_Config.m_TcBot ? TCLocalize("Disabled") :
 						 !GameClient()->m_Bot.Ready() ? TCLocalize("Waiting: connect your dummy first") :
 										TCLocalize(GameClient()->m_Bot.ModeName());
@@ -2161,7 +2162,7 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 	Ui()->DoLabel(&Label, aBuf, FontSize, TEXTALIGN_ML);
 	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
 
-	static CButtonContainer s_ComeButton, s_FollowButton, s_StayButton, s_FreeButton, s_StopButton;
+	static CButtonContainer s_ComeButton, s_FollowButton, s_StayButton, s_FreeButton, s_StopButton, s_SparButton;
 	CUIRect ButtonLeft, ButtonRight;
 	const ColorRGBA ButtonColor(0.0f, 0.0f, 0.0f, 0.25f);
 
@@ -2182,15 +2183,18 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 
 	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
 	LeftView.HSplitTop(LineSize * 2.0f, &Button, &LeftView);
-	if(DoButtonLineSize_Menu(&s_StopButton, TCLocalize("Cancel task"), 0, &Button, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+	Button.VSplitMid(&ButtonLeft, &ButtonRight, MarginSmall);
+	if(DoButtonLineSize_Menu(&s_SparButton, TCLocalize("Spar with me"), 0, &ButtonLeft, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.SetMode(CBot::MODE_SPAR);
+	if(DoButtonLineSize_Menu(&s_StopButton, TCLocalize("Cancel task"), 0, &ButtonRight, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
 		GameClient()->m_Bot.SetMode(CBot::MODE_IDLE);
 
 	LeftView.HSplitTop(MarginSmall * 2.0f, nullptr, &LeftView);
 	LeftView.HSplitTop(LineSize, &Label, &LeftView);
-	str_format(aBuf, sizeof(aBuf), "%s %scome  %sfollow  %sstay  %sfree  %sstop", TCLocalize("Chat commands:"), g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix);
+	str_format(aBuf, sizeof(aBuf), "%s %scome  %sfollow  %sstay  %sfree  %sspar  %sstop", TCLocalize("Chat commands:"), g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix);
 	Ui()->DoLabel(&Label, aBuf, FontSize, TEXTALIGN_ML);
 	LeftView.HSplitTop(LineSize, &Label, &LeftView);
-	Ui()->DoLabel(&Label, TCLocalize("Console: tc_bot <come|follow|stay|free|stop>  (can be bound to a key)"), FontSize, TEXTALIGN_ML);
+	Ui()->DoLabel(&Label, TCLocalize("Console: tc_bot <come|follow|stay|free|spar|stop>  (can be bound to a key)"), FontSize, TEXTALIGN_ML);
 
 	// Right: behaviour
 	RightView.HSplitTop(HeadlineHeight, &Label, &RightView);
@@ -2198,6 +2202,7 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 	RightView.HSplitTop(MarginSmall, nullptr, &RightView);
 
 	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotChat, TCLocalize("Accept commands from my chat messages"), &g_Config.m_TcBotChat, &RightView, LineSize);
+	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotWeapons, TCLocalize("Use weapons (shotgun pull, grenade jump)"), &g_Config.m_TcBotWeapons, &RightView, LineSize);
 	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotAuto, TCLocalize("Act on its own"), &g_Config.m_TcBotAuto, &RightView, LineSize);
 	if(g_Config.m_TcBotAuto)
 	{

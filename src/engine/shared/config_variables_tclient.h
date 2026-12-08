@@ -244,6 +244,8 @@ MACRO_CONFIG_INT(TcPetShow, tc_pet_show, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE,
 MACRO_CONFIG_STR(TcPetSkin, tc_pet_skin, 24, "twinbop", CFGFLAG_CLIENT | CFGFLAG_SAVE | CFGFLAG_INSENSITIVE, "Pet skin")
 MACRO_CONFIG_INT(TcPetSize, tc_pet_size, 60, 10, 500, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Size of the pet as a percentage of a normal player")
 MACRO_CONFIG_INT(TcBot, tc_bot, 0, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Enable the dummy helper bot (controls your own dummy)")
+MACRO_CONFIG_STR(TcBotName, tc_bot_name, 16, "Бублик", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Name of the bot in its messages")
+MACRO_CONFIG_INT(TcBotWeapons, tc_bot_weapons, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Bot uses weapons (shotgun pull, grenade jump)")
 MACRO_CONFIG_INT(TcBotChat, tc_bot_chat, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Accept bot commands from your own chat messages")
 MACRO_CONFIG_STR(TcBotPrefix, tc_bot_prefix, 8, "!", CFGFLAG_CLIENT | CFGFLAG_SAVE, "Prefix of bot chat commands")
 MACRO_CONFIG_INT(TcBotAuto, tc_bot_auto, 1, 0, 1, CFGFLAG_CLIENT | CFGFLAG_SAVE, "Bot acts on its own when it has no task")

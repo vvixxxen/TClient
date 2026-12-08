@@ -24,6 +24,7 @@ public:
 		MODE_FOLLOW,
 		MODE_RESCUE,
 		MODE_STAY,
+		MODE_SPAR,
 		NUM_MODES
 	};
 
@@ -48,6 +49,8 @@ private:
 		int m_Dir = 0;
 		bool m_Jump = false;
 		bool m_Hook = false;
+		int m_Weapon = -1; // weapon to hold, -1 = keep current
+		bool m_Fire = false;
 		vec2 m_Aim = vec2(100.0f, 0.0f);
 	};
 
@@ -61,6 +64,11 @@ private:
 	bool m_IdleHop = false;
 	bool m_WasActive = false;
 	bool m_PrevJump = false;
+	int64_t m_HookStart = 0;
+	int64_t m_GrenadeCooldown = 0;
+	int m_FireCount = 0;
+	int64_t m_HookCooldown = 0;
+	vec2 m_HookAim = vec2(0.0f, -100.0f);
 	vec2 m_IdleAim = vec2(100.0f, 0.0f);
 
 	static void ConBot(IConsole::IResult *pResult, void *pUserData);
@@ -76,7 +84,13 @@ private:
 	void Say(const char *pText) const;
 
 	void ReleaseAll(CNetObj_PlayerInput &Input);
-	void Navigate(SWant &Want, int DummyId, vec2 Target, float StopDist) const;
+	bool HasWeapon(int ClientId, int Weapon) const;
+	void UseWeapon(SWant &Want, int ClientId, int Weapon, vec2 Aim) const;
+	int FindFreezeDirection(vec2 Pos) const;
+	float HookReach() const;
+	bool DangerBelow(vec2 Pos, float MaxDist) const;
+	bool FindHookAnchor(vec2 Pos, vec2 Toward, bool Escape, vec2 &Anchor) const;
+	void Navigate(SWant &Want, int DummyCid, vec2 Target, float StopDist);
 	void Apply(CNetObj_PlayerInput &Input, const SWant &Want);
 };
 

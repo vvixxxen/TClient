@@ -2162,11 +2162,11 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 	Ui()->DoLabel(&Label, aBuf, FontSize, TEXTALIGN_ML);
 	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
 
-	static CButtonContainer s_ComeButton, s_FollowButton, s_StayButton, s_FreeButton, s_StopButton, s_SparButton, s_BerserkButton;
+	static CButtonContainer s_ComeButton, s_FollowButton, s_StayButton, s_FreeButton, s_StopButton, s_SparButton, s_BerserkButton, s_FlyButton, s_ThrowButton, s_SaveProfileButton, s_DeleteProfileButton, s_BindButton;
 	CUIRect ButtonLeft, ButtonRight;
 	const ColorRGBA ButtonColor(0.0f, 0.0f, 0.0f, 0.25f);
 
-	LeftView.HSplitTop(LineSize * 2.0f, &Button, &LeftView);
+	LeftView.HSplitTop(LineSize * 1.6f, &Button, &LeftView);
 	Button.VSplitMid(&ButtonLeft, &ButtonRight, MarginSmall);
 	if(DoButtonLineSize_Menu(&s_ComeButton, TCLocalize("Come here"), 0, &ButtonLeft, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
 		GameClient()->m_Bot.SetMode(CBot::MODE_COME);
@@ -2174,7 +2174,7 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 		GameClient()->m_Bot.SetMode(CBot::MODE_FOLLOW);
 
 	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
-	LeftView.HSplitTop(LineSize * 2.0f, &Button, &LeftView);
+	LeftView.HSplitTop(LineSize * 1.6f, &Button, &LeftView);
 	Button.VSplitMid(&ButtonLeft, &ButtonRight, MarginSmall);
 	if(DoButtonLineSize_Menu(&s_FreeButton, TCLocalize("Pull me out of freeze"), 0, &ButtonLeft, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
 		GameClient()->m_Bot.ExecuteCommand("free");
@@ -2182,7 +2182,7 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 		GameClient()->m_Bot.SetMode(CBot::MODE_STAY);
 
 	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
-	LeftView.HSplitTop(LineSize * 2.0f, &Button, &LeftView);
+	LeftView.HSplitTop(LineSize * 1.6f, &Button, &LeftView);
 	Button.VSplitMid(&ButtonLeft, &ButtonRight, MarginSmall);
 	if(DoButtonLineSize_Menu(&s_SparButton, TCLocalize("Spar with me"), 0, &ButtonLeft, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
 		GameClient()->m_Bot.SetMode(CBot::MODE_SPAR);
@@ -2190,16 +2190,24 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 		GameClient()->m_Bot.SetMode(CBot::MODE_IDLE);
 
 	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
-	LeftView.HSplitTop(LineSize * 2.0f, &Button, &LeftView);
+	LeftView.HSplitTop(LineSize * 1.6f, &Button, &LeftView);
 	if(DoButtonLineSize_Menu(&s_BerserkButton, TCLocalize("Berserk (PvP training vs. me only)"), 0, &Button, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
 		GameClient()->m_Bot.SetMode(CBot::MODE_BERSERK);
 
+	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
+	LeftView.HSplitTop(LineSize * 1.6f, &Button, &LeftView);
+	Button.VSplitMid(&ButtonLeft, &ButtonRight, MarginSmall);
+	if(DoButtonLineSize_Menu(&s_FlyButton, TCLocalize("Fly with me"), 0, &ButtonLeft, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.ExecuteCommand("fly");
+	if(DoButtonLineSize_Menu(&s_ThrowButton, TCLocalize("Throw me"), 0, &ButtonRight, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.ExecuteCommand("throw");
+
 	LeftView.HSplitTop(MarginSmall * 2.0f, nullptr, &LeftView);
 	LeftView.HSplitTop(LineSize, &Label, &LeftView);
-	str_format(aBuf, sizeof(aBuf), "%s %scome  %sfollow  %sstay  %sfree  %sspar  %sberserk  %sstop", TCLocalize("Chat commands:"), g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix);
+	str_format(aBuf, sizeof(aBuf), "%s %scome  %sfollow  %sstay  %sfree  %sspar  %sberserk  %sfly  %sthrow  %sstop", TCLocalize("Chat commands:"), g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix);
 	Ui()->DoLabel(&Label, aBuf, FontSize, TEXTALIGN_ML);
 	LeftView.HSplitTop(LineSize, &Label, &LeftView);
-	Ui()->DoLabel(&Label, TCLocalize("Console: tc_bot_cmd <come|follow|stay|free|spar|berserk|stop>  (can be bound to a key)"), FontSize, TEXTALIGN_ML);
+	Ui()->DoLabel(&Label, TCLocalize("Console: tc_bot_cmd <come|follow|stay|free|spar|berserk|fly|throw|stop>  (can be bound to a key)"), FontSize, TEXTALIGN_ML);
 
 	// Right: behaviour
 	RightView.HSplitTop(HeadlineHeight, &Label, &RightView);
@@ -2207,6 +2215,9 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 	RightView.HSplitTop(MarginSmall, nullptr, &RightView);
 
 	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotChat, TCLocalize("Accept commands from my chat messages"), &g_Config.m_TcBotChat, &RightView, LineSize);
+	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotPath, TCLocalize("Smart route finding over the map"), &g_Config.m_TcBotPath, &RightView, LineSize);
+	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotUnfreeze, TCLocalize("Unfreeze me right after pulling me out"), &g_Config.m_TcBotUnfreeze, &RightView, LineSize);
+	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotChatter, TCLocalize("Bot comments on what happens"), &g_Config.m_TcBotChatter, &RightView, LineSize);
 	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotWeapons, TCLocalize("Use weapons (shotgun pull, grenade jump)"), &g_Config.m_TcBotWeapons, &RightView, LineSize);
 	DoButton_CheckBoxAutoVMarginAndSet(&g_Config.m_TcBotAuto, TCLocalize("Act on its own"), &g_Config.m_TcBotAuto, &RightView, LineSize);
 	if(g_Config.m_TcBotAuto)
@@ -2218,6 +2229,18 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 	RightView.HSplitTop(MarginSmall, nullptr, &RightView);
 	RightView.HSplitTop(LineSize, &Button, &RightView);
 	Ui()->DoScrollbarOption(&g_Config.m_TcBotFollowDistance, &g_Config.m_TcBotFollowDistance, &Button, TCLocalize("Follow distance"), 64, 600, &CUi::ms_LinearScrollbarScale, 0, "px");
+
+	RightView.HSplitTop(MarginSmall, nullptr, &RightView);
+	RightView.HSplitTop(LineSize * 1.6f, &Button, &RightView);
+	Button.VSplitMid(&ButtonLeft, &ButtonRight, MarginSmall);
+	if(DoButtonLineSize_Menu(&s_SaveProfileButton, TCLocalize("Save settings for this map"), 0, &ButtonLeft, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.SaveProfile();
+	if(DoButtonLineSize_Menu(&s_DeleteProfileButton, TCLocalize("Delete map profile"), 0, &ButtonRight, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.DeleteProfile();
+	RightView.HSplitTop(MarginSmall, nullptr, &RightView);
+	RightView.HSplitTop(LineSize * 1.6f, &Button, &RightView);
+	if(DoButtonLineSize_Menu(&s_BindButton, TCLocalize("Bind keys F5-F9 (come, follow, stay, free, stop)"), 0, &Button, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.BindDefaultKeys();
 
 	RightView.HSplitTop(MarginSmall * 2.0f, nullptr, &RightView);
 	RightView.HSplitTop(LineSize * 4.0f, &Label, &RightView);

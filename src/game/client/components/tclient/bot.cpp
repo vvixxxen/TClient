@@ -1,10 +1,13 @@
 #include "bot.h"
 
+#include <base/io.h>
 #include <base/time.h>
 #include <base/vmath.h>
 
 #include <engine/client.h>
+#include <engine/map.h>
 #include <engine/shared/config.h>
+#include <engine/storage.h>
 
 #include <game/client/components/chat.h>
 #include <game/client/gameclient.h>
@@ -13,14 +16,26 @@
 #include <game/mapitems.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <initializer_list>
+#include <queue>
+#include <string>
+#include <unordered_map>
+#include <vector>
 #include <cmath>
 #include <cstdlib>
 
 
+static const char *Pick(std::initializer_list<const char *> List)
+{
+	return *(List.begin() + rand() % (int)List.size());
+}
+
 void CBot::OnConsoleInit()
 {
-	Console()->Register("tc_bot_cmd", "r[command]", CFGFLAG_CLIENT, ConBot, this, "Control the dummy helper bot: come, follow, stay, free, spar, berserk, stop");
+	Console()->Register("tc_bot_cmd", "r[command]", CFGFLAG_CLIENT, ConBot, this, "Control the dummy helper bot: come, follow, stay, free, spar, berserk, fly, throw, stop");
 }
 
 void CBot::ConBot(IConsole::IResult *pResult, void *pUserData)
@@ -38,12 +53,18 @@ void CBot::OnReset()
 	m_HookCooldown = 0;
 	m_GrenadeCooldown = 0;
 	m_RescueCooldown = 0;
+	m_Path.clear();
+	m_PathTime = 0;
+	m_StuckLevel = 0;
+	m_UnstuckUntil = 0;
+	m_FlyThrow = false;
 	m_OwnerFrozenSince = 0;
 }
 
 void CBot::OnMapLoad()
 {
 	OnReset();
+	LoadProfile(); // settings saved for this map, if any
 }
 
 int CBot::OwnerId() const
@@ -79,6 +100,7 @@ const char *CBot::ModeName() const
 	case MODE_STAY: return "Staying";
 	case MODE_SPAR: return "Sparring with you";
 	case MODE_BERSERK: return "Berserk training with you";
+	case MODE_FLY: return "Flying with you";
 	default: return "Idle (autonomous)";
 	}
 }
@@ -98,6 +120,9 @@ void CBot::SetMode(EMode Mode)
 	m_Mode = Mode;
 	m_ModeStart = time_get();
 	m_OutOfFreezeSince = 0;
+	m_FlyThrow = false;
+	m_StuckLevel = 0;
+	m_Path.clear();
 }
 
 bool CBot::ExecuteCommand(const char *pCommand)
@@ -148,6 +173,17 @@ bool CBot::ExecuteCommand(const char *pCommand)
 		SetMode(MODE_BERSERK);
 		Say("РРРАААА! Берегись, я иду на тебя! (Это тренировка: бью только тебя.)");
 	}
+	else if(Is({"fly", "лети", "полёт", "полет"}))
+	{
+		SetMode(MODE_FLY);
+		Say("Полетели! Хукни меня и держись, лечу туда, куда целишься.");
+	}
+	else if(Is({"throw", "бросок", "брось"}))
+	{
+		SetMode(MODE_FLY);
+		m_FlyThrow = true;
+		Say("Целься, куда бросать! Хукаю и кидаю.");
+	}
 	else if(Is({"stop", "cancel", "отмена", "хватит"}))
 	{
 		SetMode(MODE_IDLE);
@@ -155,7 +191,7 @@ bool CBot::ExecuteCommand(const char *pCommand)
 	}
 	else if(Is({"help", "помощь"}))
 	{
-		Say("Команды: сюда, за мной, стой, вытащи, спарринг, берсерк, отмена.");
+		Say("Команды: сюда, за мной, стой, вытащи, спарринг, берсерк, лети, бросок, отмена.");
 	}
 	else
 	{
@@ -184,6 +220,408 @@ void CBot::OnMessage(int MsgType, void *pRawMsg)
 		return;
 
 	ExecuteCommand(pMsg->m_pMessage + PrefixLen);
+}
+
+// ---- path finding over the tile map -------------------------------------------------
+// Nodes are "standing cells" (empty tile with solid floor below, no freeze / death in it).
+// Edges: walk, walk off a ledge and fall, jump up 1-4 tiles, jump over a gap of 1-3 tiles.
+// The hook is not planned (it is used opportunistically while following the route).
+bool CBot::PlanPath(vec2 From, vec2 To, std::vector<vec2> &Out) const
+{
+	const int W = Collision()->GetWidth();
+	const int H = Collision()->GetHeight();
+	if(W <= 0 || H <= 0)
+		return false;
+
+	const auto Solid = [&](int x, int y) {
+		if(x < 0 || y < 0 || x >= W || y >= H)
+			return true;
+		return Collision()->CheckPoint(x * 32.0f + 16.0f, y * 32.0f + 16.0f);
+	};
+	const auto Bad = [&](int x, int y) {
+		return IsDangerous(vec2(x * 32.0f + 16.0f, y * 32.0f + 16.0f));
+	};
+	const auto Stand = [&](int x, int y) {
+		return !Solid(x, y) && Solid(x, y + 1) && !Bad(x, y);
+	};
+
+	int SX = (int)(From.x / 32.0f);
+	int SY = (int)(From.y / 32.0f);
+	if(!Stand(SX, SY))
+	{
+		bool Found = false;
+		for(int d = 1; d <= 3 && !Found; d++)
+		{
+			if(Stand(SX, SY + d))
+			{
+				SY += d;
+				Found = true;
+			}
+		}
+		if(!Found)
+			return false;
+	}
+
+	int GX = (int)(To.x / 32.0f);
+	int GY = (int)(To.y / 32.0f);
+	{
+		bool Found = false;
+		for(int dy = 0; dy <= 12 && !Found; dy++)
+		{
+			for(int dx = 0; dx <= 3 && !Found; dx++)
+			{
+				for(int Sgn = -1; Sgn <= 1 && !Found; Sgn += 2)
+				{
+					if(Stand(GX + Sgn * dx, GY + dy))
+					{
+						GX += Sgn * dx;
+						GY += dy;
+						Found = true;
+					}
+				}
+			}
+		}
+		if(!Found)
+			return false;
+	}
+
+	struct SEntry
+	{
+		float m_F;
+		int m_Key;
+		bool operator>(const SEntry &Other) const { return m_F > Other.m_F; }
+	};
+	const auto Key = [&](int x, int y) { return y * W + x; };
+	const auto Heur = [&](int x, int y) { return std::sqrt((float)((x - GX) * (x - GX) + (y - GY) * (y - GY))); };
+
+	std::priority_queue<SEntry, std::vector<SEntry>, std::greater<SEntry>> Open;
+	std::unordered_map<int, float> G;
+	std::unordered_map<int, int> Parent;
+	const int StartKey = Key(SX, SY);
+	const int GoalKey = Key(GX, GY);
+	G[StartKey] = 0.0f;
+	Open.push({Heur(SX, SY), StartKey});
+
+	int Expanded = 0;
+	bool Reached = false;
+	while(!Open.empty() && Expanded < 6000)
+	{
+		const SEntry Top = Open.top();
+		Open.pop();
+		if(Top.m_Key == GoalKey)
+		{
+			Reached = true;
+			break;
+		}
+		const int x = Top.m_Key % W;
+		const int y = Top.m_Key / W;
+		const float GCur = G[Top.m_Key];
+		if(Top.m_F > GCur + Heur(x, y) + 0.001f)
+			continue; // outdated queue entry
+		Expanded++;
+
+		const auto Relax = [&](int nx, int ny, float Cost) {
+			const int NKey = Key(nx, ny);
+			const float NG = GCur + Cost;
+			const auto It = G.find(NKey);
+			if(It == G.end() || NG < It->second)
+			{
+				G[NKey] = NG;
+				Parent[NKey] = Top.m_Key;
+				Open.push({NG + Heur(nx, ny), NKey});
+			}
+		};
+
+		// walk and fall
+		for(int s = -1; s <= 1; s += 2)
+		{
+			const int nx = x + s;
+			if(Stand(nx, y))
+			{
+				Relax(nx, y, 1.0f);
+				continue;
+			}
+			if(Solid(nx, y) || Bad(nx, y))
+				continue;
+			int Land = -1;
+			for(int yy = y + 1; yy < y + 24 && yy < H; yy++)
+			{
+				if(Solid(nx, yy))
+				{
+					Land = yy - 1;
+					break;
+				}
+				if(Bad(nx, yy))
+					break;
+			}
+			if(Land > y && Stand(nx, Land))
+				Relax(nx, Land, 2.0f + (Land - y) * 0.5f);
+		}
+
+		// jump up
+		for(int h = 1; h <= 4; h++)
+		{
+			if(Solid(x, y - h) || Bad(x, y - h))
+				break;
+			for(int dx = -2; dx <= 2; dx++)
+			{
+				const int nx = x + dx;
+				const int ny = y - h;
+				if(!Stand(nx, ny))
+					continue;
+				if(std::abs(dx) == 2 && (Solid(x + (dx > 0 ? 1 : -1), ny) || Bad(x + (dx > 0 ? 1 : -1), ny)))
+					continue;
+				Relax(nx, ny, 2.0f + h + (h >= 4 ? 2.0f : 0.0f) + std::abs(dx) * 0.5f); // 4 tiles needs a perfect jump
+			}
+		}
+
+		// jump over a gap (landing on the same level or lower)
+		for(int s = -1; s <= 1; s += 2)
+		{
+			for(int Dist = 2; Dist <= 4; Dist++)
+			{
+				bool Clear = true;
+				for(int k = 1; k <= Dist && Clear; k++)
+				{
+					if(Solid(x + s * k, y) || Solid(x + s * k, y - 1) || Bad(x + s * k, y - 1))
+						Clear = false; // (freeze / death on the floor row can be jumped over)
+				}
+				if(!Clear)
+					break;
+				const int nx = x + s * Dist;
+				for(int dy = 0; dy <= 3; dy++)
+				{
+					const int ny = y + dy;
+					if(Solid(nx, ny))
+						break;
+					if(Stand(nx, ny))
+					{
+						Relax(nx, ny, Dist * 1.5f + dy * 0.5f);
+						break;
+					}
+				}
+			}
+		}
+	}
+	if(!Reached)
+		return false;
+
+	Out.clear();
+	int Cur = GoalKey;
+	int Guard = 0;
+	while(Cur != StartKey && Guard++ < 4000)
+	{
+		Out.emplace_back((Cur % W) * 32.0f + 16.0f, (Cur / W) * 32.0f + 18.0f);
+		const auto It = Parent.find(Cur);
+		if(It == Parent.end())
+			return false;
+		Cur = It->second;
+	}
+	std::reverse(Out.begin(), Out.end());
+	return !Out.empty();
+}
+
+// Like Navigate, but plans a route over the map when the target is far away.
+void CBot::GoTo(SWant &Want, int DummyCid, vec2 Target, float StopDist)
+{
+	const vec2 Pos = GameClient()->m_aClients[DummyCid].m_RenderPos;
+	if(!g_Config.m_TcBotPath || distance(Pos, Target) < 160.0f)
+	{
+		m_Path.clear();
+		Navigate(Want, DummyCid, Target, StopDist);
+		return;
+	}
+
+	const int64_t Now = time_get();
+	const int64_t Freq = time_freq();
+	const bool Grounded = Collision()->IsOnGround(Pos, CCharacterCore::PhysicalSize());
+	const bool GoalMoved = distance(m_PathGoal, Target) > 64.0f;
+	if(Grounded && (m_PathTime == 0 || Now - m_PathTime > 2 * Freq || (GoalMoved && Now - m_PathTime > Freq / 2) || (m_Path.empty() && Now - m_PathTime > Freq / 2)))
+	{
+		if(PlanPath(Pos, Target, m_Path))
+			m_PathIndex = 0;
+		else
+			m_Path.clear();
+		m_PathGoal = Target;
+		m_PathTime = Now;
+	}
+
+	while(m_PathIndex < m_Path.size() && std::abs(Pos.x - m_Path[m_PathIndex].x) < 20.0f && std::abs(Pos.y - m_Path[m_PathIndex].y) < 28.0f)
+		m_PathIndex++;
+	if(m_PathIndex < m_Path.size())
+	{
+		const vec2 Waypoint = m_Path[m_PathIndex];
+		m_PathJump = std::abs(Waypoint.x - Pos.x) > 56.0f && std::abs(Waypoint.y - Pos.y) < 40.0f;
+		Navigate(Want, DummyCid, Waypoint, 6.0f);
+		m_PathJump = false;
+	}
+	else
+	{
+		Navigate(Want, DummyCid, Target, StopDist); // no route (or finished): plain steering
+	}
+}
+
+// ---- per-map profiles and key binds --------------------------------------------------
+static const char *PROFILE_FILE = "bot_profiles.txt";
+
+const char *CBot::CurrentMapName() const
+{
+	IMap *pMap = GameClient()->Map();
+	if(!pMap || !pMap->IsLoaded())
+		return "";
+	return pMap->BaseName();
+}
+
+static std::vector<std::string> ReadProfileLines(IStorage *pStorage, const char *pMapPrefix)
+{
+	std::vector<std::string> vLines;
+	IOHANDLE File = pStorage->OpenFile(PROFILE_FILE, IOFLAG_READ, IStorage::TYPE_SAVE);
+	if(!File)
+		return vLines;
+	char *pAll = io_read_all_str(File);
+	io_close(File);
+	if(!pAll)
+		return vLines;
+	std::string All(pAll);
+	free(pAll);
+	size_t Start = 0;
+	while(Start < All.size())
+	{
+		size_t End = All.find('\n', Start);
+		if(End == std::string::npos)
+			End = All.size();
+		std::string Line = All.substr(Start, End - Start);
+		while(!Line.empty() && (Line.back() == '\r' || Line.back() == ' '))
+			Line.pop_back();
+		if(!Line.empty() && (pMapPrefix == nullptr || Line.compare(0, str_length(pMapPrefix), pMapPrefix) != 0))
+			vLines.push_back(Line);
+		Start = End + 1;
+	}
+	return vLines;
+}
+
+static bool WriteProfileLines(IStorage *pStorage, const std::vector<std::string> &vLines)
+{
+	IOHANDLE File = pStorage->OpenFile(PROFILE_FILE, IOFLAG_WRITE, IStorage::TYPE_SAVE);
+	if(!File)
+		return false;
+	bool Ok = true;
+	for(const std::string &Line : vLines)
+	{
+		if(!io_write(File, Line.c_str(), (unsigned)Line.size()) || !io_write_newline(File))
+			Ok = false;
+	}
+	return io_close(File) == 0 && Ok;
+}
+
+bool CBot::SaveProfile() const
+{
+	const char *pMap = CurrentMapName();
+	if(pMap[0] == '\0')
+		return false;
+	char aPrefix[256];
+	str_format(aPrefix, sizeof(aPrefix), "%s\t", pMap);
+	std::vector<std::string> vLines = ReadProfileLines(Storage(), aPrefix);
+	char aLine[512];
+	str_format(aLine, sizeof(aLine), "%s%d %d %d %d %d %d %d %d %d", aPrefix, g_Config.m_TcBotAuto, g_Config.m_TcBotAutoFollow, g_Config.m_TcBotAutoRescue,
+		g_Config.m_TcBotIdleFun, g_Config.m_TcBotWeapons, g_Config.m_TcBotFollowDistance, g_Config.m_TcBotChatter, g_Config.m_TcBotPath, g_Config.m_TcBotUnfreeze);
+	vLines.emplace_back(aLine);
+	return WriteProfileLines(Storage(), vLines);
+}
+
+bool CBot::DeleteProfile() const
+{
+	const char *pMap = CurrentMapName();
+	if(pMap[0] == '\0')
+		return false;
+	char aPrefix[256];
+	str_format(aPrefix, sizeof(aPrefix), "%s\t", pMap);
+	return WriteProfileLines(Storage(), ReadProfileLines(Storage(), aPrefix));
+}
+
+bool CBot::LoadProfile() const
+{
+	const char *pMap = CurrentMapName();
+	if(pMap[0] == '\0')
+		return false;
+	char aPrefix[256];
+	str_format(aPrefix, sizeof(aPrefix), "%s\t", pMap);
+	IOHANDLE File = Storage()->OpenFile(PROFILE_FILE, IOFLAG_READ, IStorage::TYPE_SAVE);
+	if(!File)
+		return false;
+	char *pAll = io_read_all_str(File);
+	io_close(File);
+	if(!pAll)
+		return false;
+	bool Loaded = false;
+	const std::string All(pAll);
+	free(pAll);
+	size_t Start = 0;
+	while(Start < All.size() && !Loaded)
+	{
+		size_t End = All.find('\n', Start);
+		if(End == std::string::npos)
+			End = All.size();
+		const std::string Line = All.substr(Start, End - Start);
+		Start = End + 1;
+		if(Line.compare(0, str_length(aPrefix), aPrefix) != 0)
+			continue;
+		int V[9];
+		if(sscanf(Line.c_str() + str_length(aPrefix), "%d %d %d %d %d %d %d %d %d", &V[0], &V[1], &V[2], &V[3], &V[4], &V[5], &V[6], &V[7], &V[8]) != 9)
+			continue;
+		const auto Flag = [](int Value) { return Value != 0 ? 1 : 0; };
+		g_Config.m_TcBotAuto = Flag(V[0]);
+		g_Config.m_TcBotAutoFollow = Flag(V[1]);
+		g_Config.m_TcBotAutoRescue = Flag(V[2]);
+		g_Config.m_TcBotIdleFun = Flag(V[3]);
+		g_Config.m_TcBotWeapons = Flag(V[4]);
+		g_Config.m_TcBotFollowDistance = std::clamp(V[5], 64, 600);
+		g_Config.m_TcBotChatter = Flag(V[6]);
+		g_Config.m_TcBotPath = Flag(V[7]);
+		g_Config.m_TcBotUnfreeze = Flag(V[8]);
+		Loaded = true;
+	}
+	return Loaded;
+}
+
+void CBot::BindDefaultKeys() const
+{
+	static const char *s_apBinds[][2] = {{"f5", "come"}, {"f6", "follow"}, {"f7", "stay"}, {"f8", "free"}, {"f9", "stop"}};
+	for(const auto &Bind : s_apBinds)
+	{
+		char aBuf[128];
+		str_format(aBuf, sizeof(aBuf), "bind %s \"tc_bot_cmd %s\"", Bind[0], Bind[1]);
+		Console()->ExecuteLine(aBuf, IConsole::CLIENT_ID_UNSPECIFIED);
+	}
+}
+
+// ---- liveliness ------------------------------------------------------------------
+void CBot::OnRender()
+{
+	if(!g_Config.m_TcBot || !g_Config.m_TcBotChatter || Client()->State() != IClient::STATE_ONLINE || !Client()->DummyConnected())
+	{
+		m_OwnerWasAlive = false;
+		return;
+	}
+	const int Owner = OwnerId();
+	if(Owner < 0)
+		return;
+
+	const bool OwnerAlive = GameClient()->m_Snap.m_aCharacters[Owner].m_Active;
+	if(m_OwnerWasAlive && !OwnerAlive && !GameClient()->m_SuppressEvents)
+		Say(Pick({"Ой! Ты умер. Держись, я рядом!", "Не расстраивайся, в следующий раз получится.", "Эх, не повезло. Возрождайся, я подожду."}));
+	m_OwnerWasAlive = OwnerAlive;
+
+	const int64_t Now = time_get();
+	const int64_t Freq = time_freq();
+	if(m_NextChatter == 0)
+		m_NextChatter = Now + 60 * Freq;
+	if(Now > m_NextChatter)
+	{
+		m_NextChatter = Now + (90 + rand() % 120) * Freq;
+		if(Ready() && (m_Mode == MODE_IDLE || m_Mode == MODE_STAY || m_Mode == MODE_FOLLOW))
+			Say(Pick({"Скучно... Может, куда-нибудь сходим?", "Я тут, если что, зови.", "Классная карта!", "Хорошо идём.", "Не забудь про меня, я умею хукать!"}));
+	}
 }
 
 bool CBot::IsFrozen(int ClientId) const
@@ -427,7 +865,11 @@ void CBot::Navigate(SWant &Want, int DummyCid, vec2 Target, float StopDist)
 		const float DangerX = AheadX + Dir * 8.0f;
 		const bool DangerAhead = IsDangerous(vec2(DangerX, Pos.y)) || IsDangerous(vec2(DangerX, Pos.y + 16.0f)) || IsDangerous(vec2(DangerX, Pos.y - 12.0f));
 
-		if(DangerAhead && Grounded)
+		if(DangerAhead && Grounded && m_PathJump)
+		{
+			Want.m_Jump = true; // the route says: jump over the freeze strip here
+		}
+		else if(DangerAhead && Grounded)
 		{
 			Dir = 0; // do not walk into freeze / death
 		}
@@ -565,7 +1007,7 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 	switch(m_Mode)
 	{
 	case MODE_COME:
-		Navigate(Want, Dummy, OwnerPos, 48.0f);
+		GoTo(Want, Dummy, OwnerPos, 48.0f);
 		if(OwnerDist < 90.0f)
 		{
 			SetMode(MODE_STAY);
@@ -580,7 +1022,7 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 
 	case MODE_FOLLOW:
 		if(OwnerDist > g_Config.m_TcBotFollowDistance)
-			Navigate(Want, Dummy, OwnerPos, g_Config.m_TcBotFollowDistance * 0.5f);
+			GoTo(Want, Dummy, OwnerPos, g_Config.m_TcBotFollowDistance * 0.5f);
 		else
 			Navigate(Want, Dummy, DummyPos, 8.0f);
 		break;
@@ -639,6 +1081,36 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 		break;
 	}
 
+	case MODE_FLY:
+	{
+		// "fly with the bot": the bot flies / runs to where you aim and drags you along on its hook
+		const CNetObj_PlayerInput &OwnerInput = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
+		vec2 AimDir((float)OwnerInput.m_TargetX, (float)OwnerInput.m_TargetY);
+		AimDir = length(AimDir) > 1.0f ? normalize(AimDir) : vec2(1.0f, 0.0f);
+		const bool Throw = m_FlyThrow;
+		if(Now - m_ModeStart > (Throw ? 3 : 120) * Freq)
+		{
+			SetMode(g_Config.m_TcBotAuto && g_Config.m_TcBotAutoFollow ? MODE_FOLLOW : MODE_STAY);
+			Say(Throw ? "Бросил! Лети!" : "Приземляемся.");
+			break;
+		}
+		Navigate(Want, Dummy, OwnerPos + AimDir * 500.0f, 40.0f);
+		// throw: pull for two seconds, then let go so that you keep the speed
+		const bool LetGo = Throw && Now - m_ModeStart > 2 * Freq;
+		if(!LetGo && OwnerDist > 40.0f && OwnerDist < HookReach() && LineClear(DummyPos, OwnerPos))
+		{
+			const CNetObj_Character &DummyCur = GameClient()->m_Snap.m_aCharacters[Dummy].m_Cur;
+			Want.m_Hook = !(DummyCur.m_HookState == HOOK_GRABBED && DummyCur.m_HookedPlayer != Owner);
+			Want.m_Aim = OwnerPos - DummyPos;
+			Want.m_Dir = AimDir.x > 0.2f ? 1 : (AimDir.x < -0.2f ? -1 : 0);
+		}
+		else if(LetGo)
+		{
+			Want.m_Hook = false;
+		}
+		break;
+	}
+
 	case MODE_SPAR:
 	{
 		// only ever the owner (the player who started the sparring) is the target
@@ -659,19 +1131,43 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 	case MODE_RESCUE:
 	{
 		const bool InFreeze = NearFreeze(OwnerPos);
-		if(!OwnerFrozen || !InFreeze)
+		const EMode NextMode = g_Config.m_TcBotAuto && g_Config.m_TcBotAutoFollow ? MODE_FOLLOW : MODE_STAY;
+		if(!OwnerFrozen)
 		{
+			SetMode(NextMode);
+			Say(Pick({"Готово!", "Вытащил! С тебя печенька.", "Всё, ты свободен!"}));
+			break;
+		}
+		if(!InFreeze)
+		{
+			// he is out of the freeze zone but still frozen
 			if(m_OutOfFreezeSince == 0)
 				m_OutOfFreezeSince = Now;
-			if(!OwnerFrozen || Now - m_OutOfFreezeSince > Freq / 2)
+			if(!g_Config.m_TcBotUnfreeze || Now - m_OutOfFreezeSince > 5 * Freq)
 			{
-				SetMode(g_Config.m_TcBotAuto && g_Config.m_TcBotAutoFollow ? MODE_FOLLOW : MODE_STAY);
-				Say("Готово!");
+				SetMode(NextMode);
+				Say(g_Config.m_TcBotUnfreeze ? "Дальше он оттает сам." : "Готово!");
 				break;
 			}
+			if(Now - m_OutOfFreezeSince < Freq / 4)
+				break; // let go of the hook first (empty input for a moment)
+			// unfreeze: laser if we have one, otherwise the hammer
+			const bool LOS = LineClear(DummyPos, OwnerPos);
+			if(g_Config.m_TcBotWeapons && LOS && OwnerDist < 450.0f && HasWeapon(Dummy, WEAPON_LASER))
+			{
+				UseWeapon(Want, Dummy, WEAPON_LASER, OwnerPos - DummyPos);
+			}
+			else
+			{
+				// stand on the freeze side, so that a hammer hit pushes him away from the freeze
+				const int FreezeDir = FindFreezeDirection(OwnerPos);
+				Navigate(Want, Dummy, OwnerPos + vec2(FreezeDir * 40.0f, 0.0f), 12.0f);
+				if(OwnerDist < 70.0f && LOS)
+					UseWeapon(Want, Dummy, WEAPON_HAMMER, OwnerPos - DummyPos);
+			}
+			break;
 		}
-		else
-			m_OutOfFreezeSince = 0;
+		m_OutOfFreezeSince = 0;
 
 		if(Now - m_ModeStart > 25 * Freq)
 		{
@@ -686,7 +1182,7 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 		const bool CanHook = OwnerDist < 280.0f && LineClear(DummyPos, OwnerPos);
 		if(!CanHook)
 		{
-			Navigate(Want, Dummy, Stand, 30.0f);
+			GoTo(Want, Dummy, Stand, 30.0f);
 		}
 		else
 		{
@@ -719,7 +1215,7 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 	case MODE_IDLE:
 	default:
 		if(g_Config.m_TcBotAutoFollow && OwnerDist > g_Config.m_TcBotFollowDistance)
-			Navigate(Want, Dummy, OwnerPos, g_Config.m_TcBotFollowDistance * 0.5f);
+			GoTo(Want, Dummy, OwnerPos, g_Config.m_TcBotFollowDistance * 0.5f);
 		else
 		{
 			Navigate(Want, Dummy, DummyPos, 8.0f);
@@ -748,6 +1244,47 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 			}
 		}
 		break;
+	}
+
+	// ---- stuck detection: wants to move, but the position does not change ----
+	if(Now - m_StuckRefTime > 3 * Freq / 2)
+	{
+		const bool Trying = Want.m_Dir != 0 && !Want.m_Hook;
+		const float Moved = distance(DummyPos, m_StuckRefPos);
+		if(Trying && Moved < 20.0f && m_Mode != MODE_STAY)
+		{
+			m_StuckLevel++;
+			m_Path.clear();
+			m_PathTime = 0; // plan a new route
+			m_UnstuckUntil = Now + Freq * 7 / 10;
+			m_UnstuckDir = (m_StuckLevel % 2) ? -Want.m_Dir : Want.m_Dir; // try the other way first
+			if(m_StuckLevel >= 4)
+			{
+				m_StuckLevel = 0;
+				SetMode(MODE_STAY);
+				Say("Застрял, не могу пройти. Подойди и помоги!");
+			}
+		}
+		else if(Moved > 60.0f || !Trying)
+		{
+			m_StuckLevel = 0;
+		}
+		m_StuckRefPos = DummyPos;
+		m_StuckRefTime = Now;
+	}
+	if(Now < m_UnstuckUntil)
+	{
+		Want.m_Dir = m_UnstuckDir;
+		Want.m_Jump = true;
+		if(m_StuckLevel >= 2 && Now >= m_HookCooldown)
+		{
+			vec2 Anchor;
+			if(FindHookAnchor(DummyPos, vec2((float)m_UnstuckDir, -1.0f), false, Anchor))
+			{
+				Want.m_Hook = true;
+				Want.m_Aim = Anchor - DummyPos;
+			}
+		}
 	}
 
 	Apply(Input, Want);

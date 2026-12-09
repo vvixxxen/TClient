@@ -3,6 +3,8 @@
 
 #include <base/vmath.h>
 
+#include <vector>
+
 #include <engine/console.h>
 
 #include <generated/protocol.h>
@@ -26,6 +28,7 @@ public:
 		MODE_STAY,
 		MODE_SPAR,
 		MODE_BERSERK,
+		MODE_FLY,
 		NUM_MODES
 	};
 
@@ -34,6 +37,7 @@ public:
 	void OnMessage(int MsgType, void *pRawMsg) override;
 	void OnReset() override;
 	void OnMapLoad() override;
+	void OnRender() override;
 
 	// Called from CGameClient::OnSnapInput for the dummy. Returns true if the bot wrote the input.
 	bool ControlDummy(CNetObj_PlayerInput &Input);
@@ -43,6 +47,13 @@ public:
 	const char *ModeName() const;
 	bool ExecuteCommand(const char *pCommand);
 	bool Ready() const;
+
+	// per-map profiles and key binds (used by the settings tab)
+	const char *CurrentMapName() const;
+	bool SaveProfile() const;
+	bool DeleteProfile() const;
+	bool LoadProfile() const;
+	void BindDefaultKeys() const;
 
 private:
 	struct SWant
@@ -72,6 +83,27 @@ private:
 	vec2 m_HookAim = vec2(0.0f, -100.0f);
 	vec2 m_IdleAim = vec2(100.0f, 0.0f);
 
+	// path finding
+	std::vector<vec2> m_Path;
+	size_t m_PathIndex = 0;
+	vec2 m_PathGoal = vec2(0.0f, 0.0f);
+	int64_t m_PathTime = 0;
+
+	// stuck detection
+	vec2 m_StuckRefPos = vec2(0.0f, 0.0f);
+	int64_t m_StuckRefTime = 0;
+	int m_StuckLevel = 0;
+	int64_t m_UnstuckUntil = 0;
+	int m_UnstuckDir = 1;
+
+	// flight / throw
+	bool m_FlyThrow = false;
+	bool m_PathJump = false; // the next waypoint is across a gap / freeze strip: jump instead of stopping
+
+	// liveliness
+	int64_t m_NextChatter = 0;
+	bool m_OwnerWasAlive = false;
+
 	static void ConBot(IConsole::IResult *pResult, void *pUserData);
 
 	int OwnerId() const;
@@ -92,6 +124,8 @@ private:
 	bool DangerBelow(vec2 Pos, float MaxDist) const;
 	bool FindHookAnchor(vec2 Pos, vec2 Toward, bool Escape, vec2 &Anchor) const;
 	void Navigate(SWant &Want, int DummyCid, vec2 Target, float StopDist);
+	void GoTo(SWant &Want, int DummyCid, vec2 Target, float StopDist);
+	bool PlanPath(vec2 From, vec2 To, std::vector<vec2> &Out) const;
 	void Apply(CNetObj_PlayerInput &Input, const SWant &Want);
 };
 

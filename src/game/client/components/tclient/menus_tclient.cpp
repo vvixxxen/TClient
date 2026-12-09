@@ -2162,7 +2162,7 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 	Ui()->DoLabel(&Label, aBuf, FontSize, TEXTALIGN_ML);
 	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
 
-	static CButtonContainer s_ComeButton, s_FollowButton, s_StayButton, s_FreeButton, s_StopButton, s_SparButton;
+	static CButtonContainer s_ComeButton, s_FollowButton, s_StayButton, s_FreeButton, s_StopButton, s_SparButton, s_BerserkButton;
 	CUIRect ButtonLeft, ButtonRight;
 	const ColorRGBA ButtonColor(0.0f, 0.0f, 0.0f, 0.25f);
 
@@ -2189,12 +2189,17 @@ void CMenus::RenderSettingsTClientBot(CUIRect MainView)
 	if(DoButtonLineSize_Menu(&s_StopButton, TCLocalize("Cancel task"), 0, &ButtonRight, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
 		GameClient()->m_Bot.SetMode(CBot::MODE_IDLE);
 
+	LeftView.HSplitTop(MarginSmall, nullptr, &LeftView);
+	LeftView.HSplitTop(LineSize * 2.0f, &Button, &LeftView);
+	if(DoButtonLineSize_Menu(&s_BerserkButton, TCLocalize("Berserk (PvP training vs. me only)"), 0, &Button, LineSize, false, nullptr, IGraphics::CORNER_ALL, 5.0f, 0.0f, ButtonColor))
+		GameClient()->m_Bot.SetMode(CBot::MODE_BERSERK);
+
 	LeftView.HSplitTop(MarginSmall * 2.0f, nullptr, &LeftView);
 	LeftView.HSplitTop(LineSize, &Label, &LeftView);
-	str_format(aBuf, sizeof(aBuf), "%s %scome  %sfollow  %sstay  %sfree  %sspar  %sstop", TCLocalize("Chat commands:"), g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix);
+	str_format(aBuf, sizeof(aBuf), "%s %scome  %sfollow  %sstay  %sfree  %sspar  %sberserk  %sstop", TCLocalize("Chat commands:"), g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix, g_Config.m_TcBotPrefix);
 	Ui()->DoLabel(&Label, aBuf, FontSize, TEXTALIGN_ML);
 	LeftView.HSplitTop(LineSize, &Label, &LeftView);
-	Ui()->DoLabel(&Label, TCLocalize("Console: tc_bot <come|follow|stay|free|spar|stop>  (can be bound to a key)"), FontSize, TEXTALIGN_ML);
+	Ui()->DoLabel(&Label, TCLocalize("Console: tc_bot_cmd <come|follow|stay|free|spar|berserk|stop>  (can be bound to a key)"), FontSize, TEXTALIGN_ML);
 
 	// Right: behaviour
 	RightView.HSplitTop(HeadlineHeight, &Label, &RightView);

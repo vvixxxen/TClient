@@ -25,6 +25,7 @@ public:
 		MODE_RESCUE,
 		MODE_STAY,
 		MODE_SPAR,
+		MODE_BERSERK,
 		NUM_MODES
 	};
 

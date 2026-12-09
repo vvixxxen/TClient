@@ -20,7 +20,7 @@
 
 void CBot::OnConsoleInit()
 {
-	Console()->Register("tc_bot", "r[command]", CFGFLAG_CLIENT, ConBot, this, "Control the dummy helper bot: come, follow, stay, free, spar, stop");
+	Console()->Register("tc_bot_cmd", "r[command]", CFGFLAG_CLIENT, ConBot, this, "Control the dummy helper bot: come, follow, stay, free, spar, berserk, stop");
 }
 
 void CBot::ConBot(IConsole::IResult *pResult, void *pUserData)
@@ -78,12 +78,16 @@ const char *CBot::ModeName() const
 	case MODE_RESCUE: return "Pulling you out of freeze";
 	case MODE_STAY: return "Staying";
 	case MODE_SPAR: return "Sparring with you";
+	case MODE_BERSERK: return "Berserk training with you";
 	default: return "Idle (autonomous)";
 	}
 }
 
 void CBot::Say(const char *pText) const
 {
+	// never print before the game is running (e.g. while config files are executed at startup)
+	if(Client()->State() != IClient::STATE_ONLINE)
+		return;
 	char aBuf[256];
 	str_format(aBuf, sizeof(aBuf), "[%s] %s", g_Config.m_TcBotName, pText);
 	GameClient()->m_Chat.Echo(aBuf);
@@ -139,6 +143,11 @@ bool CBot::ExecuteCommand(const char *pCommand)
 		SetMode(MODE_SPAR);
 		Say("Давай потренируемся! Я буду бить только тебя.");
 	}
+	else if(Is({"berserk", "берсерк", "злой"}))
+	{
+		SetMode(MODE_BERSERK);
+		Say("РРРАААА! Берегись, я иду на тебя! (Это тренировка: бью только тебя.)");
+	}
 	else if(Is({"stop", "cancel", "отмена", "хватит"}))
 	{
 		SetMode(MODE_IDLE);
@@ -146,7 +155,7 @@ bool CBot::ExecuteCommand(const char *pCommand)
 	}
 	else if(Is({"help", "помощь"}))
 	{
-		Say("Команды: сюда, за мной, стой, вытащи, спарринг, отмена.");
+		Say("Команды: сюда, за мной, стой, вытащи, спарринг, берсерк, отмена.");
 	}
 	else
 	{
@@ -580,6 +589,55 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 		Navigate(Want, Dummy, DummyPos, 8.0f);
 		Want.m_Aim = OwnerPos - DummyPos;
 		break;
+
+	case MODE_BERSERK:
+	{
+		// PvP training: the ONLY target is the owner (the player who started this mode)
+		if(Now - m_ModeStart > 120 * Freq)
+		{
+			SetMode(MODE_STAY);
+			Say("Фух, устал. Хорошая тренировка!");
+			break;
+		}
+		if(OwnerFrozen)
+		{
+			// fair play: wait until you can move again
+			Navigate(Want, Dummy, DummyPos, 8.0f);
+			Want.m_Aim = OwnerPos - DummyPos;
+			break;
+		}
+		const int FreezeDir = FindFreezeDirection(OwnerPos);
+		Navigate(Want, Dummy, OwnerPos - vec2(FreezeDir * 44.0f, 0.0f), OwnerDist > 90.0f ? 20.0f : 12.0f);
+		if(g_Config.m_TcBotWeapons && LineClear(DummyPos, OwnerPos))
+		{
+			vec2 Aim = OwnerPos - DummyPos;
+			if(OwnerDist < 70.0f)
+				UseWeapon(Want, Dummy, WEAPON_HAMMER, Aim);
+			else if(OwnerDist <= 380.0f && HasWeapon(Dummy, WEAPON_SHOTGUN))
+				UseWeapon(Want, Dummy, WEAPON_SHOTGUN, Aim); // pulls you into hammer range
+			else if(OwnerDist >= 120.0f && OwnerDist <= 350.0f && HasWeapon(Dummy, WEAPON_GRENADE))
+			{
+				Aim.y -= OwnerDist * 0.08f; // grenade drops
+				UseWeapon(Want, Dummy, WEAPON_GRENADE, Aim);
+			}
+			else if(OwnerDist <= 450.0f && HasWeapon(Dummy, WEAPON_GUN))
+				UseWeapon(Want, Dummy, WEAPON_GUN, Aim);
+		}
+		else if(!g_Config.m_TcBotWeapons && OwnerDist < 70.0f && LineClear(DummyPos, OwnerPos))
+		{
+			UseWeapon(Want, Dummy, WEAPON_HAMMER, OwnerPos - DummyPos);
+		}
+
+		// hook the owner: drags you into hammer range (hook + hammer combo)
+		if(OwnerDist > 40.0f && OwnerDist < HookReach() && LineClear(DummyPos, OwnerPos))
+		{
+			const CNetObj_Character &DummyCur = GameClient()->m_Snap.m_aCharacters[Dummy].m_Cur;
+			// let go of a wall first, otherwise the hook never switches to the owner
+			Want.m_Hook = !(DummyCur.m_HookState == HOOK_GRABBED && DummyCur.m_HookedPlayer != Owner);
+			Want.m_Aim = OwnerPos - DummyPos; // the hook and the weapon share one aim
+		}
+		break;
+	}
 
 	case MODE_SPAR:
 	{

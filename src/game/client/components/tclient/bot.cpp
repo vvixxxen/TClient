@@ -67,19 +67,53 @@ void CBot::OnMapLoad()
 	LoadProfile(); // settings saved for this map, if any
 }
 
-int CBot::OwnerId() const
+bool CBot::Standalone() const
 {
-	return GameClient()->m_aLocalIds[g_Config.m_ClDummy];
+	return g_Config.m_TcBotStandalone != 0;
 }
 
+// the player the bot helps: you (main tee) with a dummy bot, or the player with the configured name for a standalone bot
+int CBot::OwnerId() const
+{
+	if(!Standalone())
+		return GameClient()->m_aLocalIds[g_Config.m_ClDummy];
+	if(g_Config.m_TcBotOwner[0] == '\0')
+		return -1;
+	const int Self = GameClient()->m_aLocalIds[g_Config.m_ClDummy];
+	for(int i = 0; i < MAX_CLIENTS; i++)
+	{
+		if(i != Self && GameClient()->m_aClients[i].m_Active && str_comp(GameClient()->m_aClients[i].m_aName, g_Config.m_TcBotOwner) == 0)
+			return i;
+	}
+	return -1;
+}
+
+// the tee that the bot controls
 int CBot::DummyId() const
 {
-	return GameClient()->m_aLocalIds[!g_Config.m_ClDummy];
+	return Standalone() ? GameClient()->m_aLocalIds[g_Config.m_ClDummy] : GameClient()->m_aLocalIds[!g_Config.m_ClDummy];
+}
+
+int CBot::TuneIndex() const
+{
+	return Standalone() ? g_Config.m_ClDummy : !g_Config.m_ClDummy;
+}
+
+// standalone bots stand next to each other instead of on the same pixel
+vec2 CBot::Formation() const
+{
+	return Standalone() ? vec2((g_Config.m_TcBotIndex - 2) * 56.0f, 0.0f) : vec2(0.0f, 0.0f);
+}
+
+const char *CBot::BotName() const
+{
+	static const char *s_apNames[] = {"Бублик", "Пончик", "Рогалик"};
+	return Standalone() ? s_apNames[std::clamp(g_Config.m_TcBotIndex, 1, 3) - 1] : g_Config.m_TcBotName;
 }
 
 bool CBot::Ready() const
 {
-	if(Client()->State() != IClient::STATE_ONLINE || !Client()->DummyConnected())
+	if(Client()->State() != IClient::STATE_ONLINE || (!Standalone() && !Client()->DummyConnected()))
 		return false;
 	const int Owner = OwnerId();
 	const int Dummy = DummyId();
@@ -111,7 +145,17 @@ void CBot::Say(const char *pText) const
 	if(Client()->State() != IClient::STATE_ONLINE)
 		return;
 	char aBuf[256];
-	str_format(aBuf, sizeof(aBuf), "[%s] %s", g_Config.m_TcBotName, pText);
+	if(Standalone())
+	{
+		const int64_t Now = time_get();
+		if(Now - m_LastChatSend < time_freq() * 3 / 2)
+			return; // do not flood the chat
+		m_LastChatSend = Now;
+		str_format(aBuf, sizeof(aBuf), "[%s] %s", BotName(), pText);
+		GameClient()->m_Chat.SendChat(0, aBuf);
+		return;
+	}
+	str_format(aBuf, sizeof(aBuf), "[%s] %s", BotName(), pText);
 	GameClient()->m_Chat.Echo(aBuf);
 }
 
@@ -219,7 +263,24 @@ void CBot::OnMessage(int MsgType, void *pRawMsg)
 	if(PrefixLen == 0 || !str_startswith(pMsg->m_pMessage, pPrefix))
 		return;
 
-	ExecuteCommand(pMsg->m_pMessage + PrefixLen);
+	const char *pCommand = pMsg->m_pMessage + PrefixLen;
+	if(Standalone())
+	{
+		while(*pCommand == ' ')
+			pCommand++;
+		// "!2 come": only bot number 2 listens, "!all come" / "!come": everybody
+		if(pCommand[0] >= '1' && pCommand[0] <= '3' && pCommand[1] == ' ')
+		{
+			if(pCommand[0] - '0' != g_Config.m_TcBotIndex)
+				return;
+			pCommand += 2;
+		}
+		else if(str_startswith(pCommand, "all "))
+		{
+			pCommand += 4;
+		}
+	}
+	ExecuteCommand(pCommand);
 }
 
 // ---- path finding over the tile map -------------------------------------------------
@@ -452,7 +513,8 @@ void CBot::GoTo(SWant &Want, int DummyCid, vec2 Target, float StopDist)
 	{
 		const vec2 Waypoint = m_Path[m_PathIndex];
 		m_PathJump = std::abs(Waypoint.x - Pos.x) > 56.0f && std::abs(Waypoint.y - Pos.y) < 40.0f;
-		Navigate(Want, DummyCid, Waypoint, 6.0f);
+		const bool AllowHook = m_StuckLevel >= 1 || Waypoint.y - Pos.y < -150.0f; // hook only for big climbs or when stuck
+		Navigate(Want, DummyCid, Waypoint, 6.0f, AllowHook);
 		m_PathJump = false;
 	}
 	else
@@ -595,10 +657,103 @@ void CBot::BindDefaultKeys() const
 	}
 }
 
+// ---- several bots: separate client processes ----------------------------------------
+static void AppendQuoted(char *pDst, int DstSize, const char *pSrc)
+{
+	char aEscaped[128];
+	int j = 0;
+	for(int i = 0; pSrc[i] != '\0' && j < (int)sizeof(aEscaped) - 3; i++)
+	{
+		if(pSrc[i] == '"' || pSrc[i] == '\\')
+			aEscaped[j++] = '\\';
+		aEscaped[j++] = pSrc[i];
+	}
+	aEscaped[j] = '\0';
+	str_append(pDst, "\"", DstSize);
+	str_append(pDst, aEscaped, DstSize);
+	str_append(pDst, "\"", DstSize);
+}
+
+bool CBot::LaunchBots(int Count)
+{
+	if(Standalone() || Client()->State() != IClient::STATE_ONLINE)
+		return false;
+	const int Owner = GameClient()->m_aLocalIds[g_Config.m_ClDummy];
+	if(Owner < 0)
+		return false;
+	Count = std::clamp(Count, 1, 3);
+
+	// servers allow 4 players per IP by default: you (+ your dummy) + bots
+	NumBots();
+	const int FreeSlots = 4 - (1 + (Client()->DummyConnected() ? 1 : 0)) - (int)m_vBots.size();
+	if(FreeSlots <= 0)
+	{
+		Say("Нет свободных мест: на сервере обычно можно 4 игрока с одного IP.");
+		return false;
+	}
+	if(Count > FreeSlots)
+	{
+		Count = FreeSlots;
+		Say("Лимит 4 игрока с одного IP (ты и дамми тоже считаются), запускаю меньше ботов.");
+	}
+
+	char aExe[IO_MAX_PATH_LENGTH];
+	Storage()->GetBinaryPath(PLAT_CLIENT_EXEC, aExe, sizeof(aExe));
+
+	char aAddr[128];
+	net_addr_str(&Client()->ServerAddress(), aAddr, sizeof(aAddr), true);
+
+	static const char *s_apNicks[] = {"Bublik", "Ponchik", "Rogalik"};
+	const int FirstIndex = (int)m_vBots.size() + 1;
+	for(int Index = FirstIndex; Index < FirstIndex + Count && Index <= 3; Index++)
+	{
+		char aOwnerCmd[160] = "tc_bot_owner ";
+		AppendQuoted(aOwnerCmd, sizeof(aOwnerCmd), GameClient()->m_aClients[Owner].m_aName);
+		char aNameCmd[64];
+		str_format(aNameCmd, sizeof(aNameCmd), "player_name \"%s\"", s_apNicks[Index - 1]);
+		char aIndexCmd[64];
+		str_format(aIndexCmd, sizeof(aIndexCmd), "tc_bot_index %d", Index);
+		char aPasswordCmd[300] = "password ";
+		AppendQuoted(aPasswordCmd, sizeof(aPasswordCmd), g_Config.m_Password);
+		char aConnectCmd[200];
+		str_format(aConnectCmd, sizeof(aConnectCmd), "connect %s", aAddr);
+
+		// small, quiet windows; nothing of this is saved (see client.cpp)
+		const char *apArgs[] = {
+			"tc_bot_standalone 1", aOwnerCmd, aIndexCmd, "tc_bot 1", aNameCmd, aPasswordCmd,
+			"snd_enable 0", "gfx_fullscreen 0", "gfx_borderless 0", "cl_showfps 1", aConnectCmd};
+		const PROCESS Process = process_execute(aExe, EShellExecuteWindowState::BACKGROUND, apArgs, sizeof(apArgs) / sizeof(apArgs[0]));
+		if(Process != INVALID_PROCESS)
+			m_vBots.push_back(Process);
+	}
+	return !m_vBots.empty();
+}
+
+int CBot::NumBots()
+{
+	m_vBots.erase(std::remove_if(m_vBots.begin(), m_vBots.end(), [](PROCESS Process) { return !process_is_alive(Process); }), m_vBots.end());
+	return (int)m_vBots.size();
+}
+
+void CBot::KillBots()
+{
+	for(PROCESS Process : m_vBots)
+		process_kill(Process);
+	m_vBots.clear();
+}
+
 // ---- liveliness ------------------------------------------------------------------
 void CBot::OnRender()
 {
-	if(!g_Config.m_TcBot || !g_Config.m_TcBotChatter || Client()->State() != IClient::STATE_ONLINE || !Client()->DummyConnected())
+	if(g_Config.m_TcBotDebug && g_Config.m_TcBot && Client()->State() == IClient::STATE_ONLINE && m_aDebug[0] != '\0')
+	{
+		const float Height = 300.0f;
+		Graphics()->MapScreen({0.0f, 0.0f, Height * Graphics()->ScreenAspect(), Height});
+		TextRender()->TextColor(1.0f, 1.0f, 0.4f, 1.0f);
+		TextRender()->Text(5.0f, 40.0f, 5.0f, m_aDebug);
+		TextRender()->TextColor(TextRender()->DefaultTextColor());
+	}
+	if(!g_Config.m_TcBot || !g_Config.m_TcBotChatter || Standalone() || Client()->State() != IClient::STATE_ONLINE || !Client()->DummyConnected())
 	{
 		m_OwnerWasAlive = false;
 		return;
@@ -685,37 +840,51 @@ int CBot::FindSafeDirection(vec2 Pos) const
 	return 0;
 }
 
-// -1 / +1: side where freeze is closest to Pos (within 10 tiles, stops at walls). 0 = none.
+// -1 / +1: side where freeze is closest to Pos (also pits below you). 0 = none / right below.
+// The hammer pushes sideways and up (never down), so the horizontal side is what matters.
 int CBot::FindFreezeDirection(vec2 Pos) const
 {
-	bool Blocked[2] = {false, false};
-	for(int Step = 1; Step <= 10; Step++)
+	float BestCost = 1.0e9f;
+	int BestSide = 0;
+	for(int Dy = -1; Dy <= 8; Dy++)
 	{
-		for(int Side = 0; Side < 2; Side++)
+		for(int Dx = -10; Dx <= 10; Dx++)
 		{
-			if(Blocked[Side])
+			const vec2 Probe = Pos + vec2(Dx * 32.0f, Dy * 32.0f);
+			if(Collision()->CheckPoint(Probe) || !NearFreeze(Probe))
 				continue;
-			const float Dir = Side == 0 ? -1.0f : 1.0f;
-			const vec2 Probe = Pos + vec2(Dir * Step * 32.0f, 0.0f);
-			if(Collision()->CheckPoint(Probe))
+			const float Cost = std::abs((float)Dx) + (Dy > 0 ? Dy * 0.7f : 0.0f);
+			if(Cost < BestCost && LineClear(Pos, Probe))
 			{
-				Blocked[Side] = true;
-				continue;
+				BestCost = Cost;
+				BestSide = Dx < 0 ? -1 : (Dx > 0 ? 1 : 0);
 			}
-			if(NearFreeze(Probe))
-				return (int)Dir;
 		}
 	}
-	return 0;
+	return BestSide;
 }
 
-bool CBot::HasWeapon(int ClientId, int Weapon) const
+// is there freeze on the straight line between A and B? (then a pull drags the target through it)
+bool CBot::FreezeBetween(vec2 A, vec2 B) const
+{
+	const float Length = distance(A, B);
+	for(float t = 16.0f; t < Length - 8.0f; t += 12.0f)
+	{
+		if(IsFreezeTile(A + (B - A) * (t / Length)))
+			return true;
+	}
+	return false;
+}
+
+bool CBot::HasWeapon(int ClientId, int Weapon)
 {
 	if(Weapon == WEAPON_HAMMER)
 		return true;
+	if(Weapon < 0 || Weapon >= NUM_WEAPONS || time_get() < m_WeaponFailUntil[Weapon])
+		return false; // recently tried and could not select it
 	const auto &Character = GameClient()->m_Snap.m_aCharacters[ClientId];
 	if(!Character.m_HasExtendedData)
-		return Character.m_Cur.m_Weapon == Weapon && Character.m_Cur.m_AmmoCount != 0;
+		return true; // unknown on this server: try it, UseWeapon notices if the switch fails
 	const int Flags = Character.m_ExtendedData.m_Flags;
 	switch(Weapon)
 	{
@@ -728,12 +897,33 @@ bool CBot::HasWeapon(int ClientId, int Weapon) const
 }
 
 // Select the weapon; shoot only once it is really in the hand and has ammo.
-void CBot::UseWeapon(SWant &Want, int ClientId, int Weapon, vec2 Aim) const
+// (the ammo in the snapshot is 0 for weapons with unlimited ammo, so it must not be checked)
+void CBot::UseWeapon(SWant &Want, int ClientId, int Weapon, vec2 Aim)
 {
 	const CNetObj_Character &Cur = GameClient()->m_Snap.m_aCharacters[ClientId].m_Cur;
 	Want.m_Weapon = Weapon;
 	Want.m_Aim = Aim;
-	Want.m_Fire = Cur.m_Weapon == Weapon && Cur.m_AmmoCount != 0;
+	Want.m_Fire = Cur.m_Weapon == Weapon;
+	m_WeaponReqThisTick = Weapon;
+
+	if(Weapon < 0 || Weapon >= NUM_WEAPONS)
+		return;
+	const int64_t Now = time_get();
+	if(Cur.m_Weapon == Weapon)
+	{
+		m_WeaponReqStart[Weapon] = 0;
+	}
+	else if(Weapon != WEAPON_HAMMER)
+	{
+		// asked for it, but it does not show up: we do not own this weapon, stop trying for a while
+		if(m_WeaponReqStart[Weapon] == 0)
+			m_WeaponReqStart[Weapon] = Now;
+		else if(Now - m_WeaponReqStart[Weapon] > time_freq() * 8 / 10)
+		{
+			m_WeaponFailUntil[Weapon] = Now + 8 * time_freq();
+			m_WeaponReqStart[Weapon] = 0;
+		}
+	}
 }
 
 void CBot::ReleaseAll(CNetObj_PlayerInput &Input)
@@ -770,7 +960,7 @@ void CBot::Apply(CNetObj_PlayerInput &Input, const SWant &Want)
 
 float CBot::HookReach() const
 {
-	return GameClient()->m_aTuning[!g_Config.m_ClDummy].m_HookLength - 12.0f;
+	return GameClient()->m_aTuning[TuneIndex()].m_HookLength - 12.0f;
 }
 
 // true if there is freeze / death below Pos (before any floor) within MaxDist
@@ -838,7 +1028,7 @@ bool CBot::FindHookAnchor(vec2 Pos, vec2 Toward, bool Escape, vec2 &Anchor) cons
 
 // Reactive steering (no path finding): walk, jump over walls and gaps, swing with the hook
 // to cover distance and to climb, never walk into freeze / death tiles on the ground.
-void CBot::Navigate(SWant &Want, int DummyCid, vec2 Target, float StopDist)
+void CBot::Navigate(SWant &Want, int DummyCid, vec2 Target, float StopDist, bool AllowHook)
 {
 	const auto &Me = GameClient()->m_aClients[DummyCid];
 	const vec2 Pos = Me.m_RenderPos;
@@ -865,13 +1055,14 @@ void CBot::Navigate(SWant &Want, int DummyCid, vec2 Target, float StopDist)
 		const float DangerX = AheadX + Dir * 8.0f;
 		const bool DangerAhead = IsDangerous(vec2(DangerX, Pos.y)) || IsDangerous(vec2(DangerX, Pos.y + 16.0f)) || IsDangerous(vec2(DangerX, Pos.y - 12.0f));
 
-		if(DangerAhead && Grounded && m_PathJump)
+		if(DangerAhead && Grounded && (m_PathJump || m_StuckLevel >= 1))
 		{
-			Want.m_Jump = true; // the route says: jump over the freeze strip here
+			Want.m_Jump = true; // the route says (or we are stuck): jump over the freeze strip here
 		}
 		else if(DangerAhead && Grounded)
 		{
 			Dir = 0; // do not walk into freeze / death
+			m_DangerBlocked = true;
 		}
 		else
 		{
@@ -897,7 +1088,7 @@ void CBot::Navigate(SWant &Want, int DummyCid, vec2 Target, float StopDist)
 	const float Dist = length(Target - Pos);
 	const vec2 Tn = Dist > 1.0f ? (Target - Pos) / Dist : vec2(0.0f, -1.0f);
 	const bool Escape = !Grounded && Vel.y > 2.0f && DangerBelow(Pos, 224.0f);
-	const bool WantTravel = Dist > StopDist + 150.0f || Dy < -70.0f;
+	const bool WantTravel = AllowHook && (Dist > StopDist + 150.0f || Dy < -70.0f);
 
 	if(Now >= m_HookCooldown)
 	{
@@ -995,11 +1186,20 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 
 	// autonomous: notice that the owner is stuck in freeze
 	if(g_Config.m_TcBotAuto && g_Config.m_TcBotAutoRescue && (m_Mode == MODE_IDLE || m_Mode == MODE_FOLLOW || m_Mode == MODE_STAY) &&
-		OwnerFrozen && Now - m_OwnerFrozenSince > Freq / 2 && Now > m_RescueCooldown && NearFreeze(OwnerPos))
+		OwnerFrozen && Now - m_OwnerFrozenSince > Freq / 2 + (Standalone() ? (g_Config.m_TcBotIndex - 1) * 2 * Freq : 0) && Now > m_RescueCooldown && NearFreeze(OwnerPos))
 	{
 		SetMode(MODE_RESCUE);
 		Say("Ты завис! Бегу на помощь!");
 	}
+
+	// forget weapon requests that were not repeated last tick
+	for(int Weapon = 0; Weapon < NUM_WEAPONS; Weapon++)
+	{
+		if(Weapon != m_WeaponReqThisTick)
+			m_WeaponReqStart[Weapon] = 0;
+	}
+	m_WeaponReqThisTick = -1;
+	m_DangerBlocked = false;
 
 	SWant Want;
 	Want.m_Aim = OwnerPos - DummyPos;
@@ -1007,7 +1207,7 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 	switch(m_Mode)
 	{
 	case MODE_COME:
-		GoTo(Want, Dummy, OwnerPos, 48.0f);
+		GoTo(Want, Dummy, OwnerPos + Formation(), 48.0f);
 		if(OwnerDist < 90.0f)
 		{
 			SetMode(MODE_STAY);
@@ -1022,7 +1222,7 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 
 	case MODE_FOLLOW:
 		if(OwnerDist > g_Config.m_TcBotFollowDistance)
-			GoTo(Want, Dummy, OwnerPos, g_Config.m_TcBotFollowDistance * 0.5f);
+			GoTo(Want, Dummy, OwnerPos + Formation(), g_Config.m_TcBotFollowDistance * 0.5f);
 		else
 			Navigate(Want, Dummy, DummyPos, 8.0f);
 		break;
@@ -1048,35 +1248,75 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 			Want.m_Aim = OwnerPos - DummyPos;
 			break;
 		}
+		// ---- positioning: get to the side opposite to the nearest freeze, so that hits push you into it ----
 		const int FreezeDir = FindFreezeDirection(OwnerPos);
-		Navigate(Want, Dummy, OwnerPos - vec2(FreezeDir * 44.0f, 0.0f), OwnerDist > 90.0f ? 20.0f : 12.0f);
-		if(g_Config.m_TcBotWeapons && LineClear(DummyPos, OwnerPos))
+		GoTo(Want, Dummy, OwnerPos - vec2(FreezeDir * 44.0f, 0.0f), OwnerDist > 90.0f ? 20.0f : 12.0f);
+
+		const bool LOS = LineClear(DummyPos, OwnerPos);
+		const CTuningParams &Tune = GameClient()->m_aTuning[TuneIndex()];
+		const vec2 OwnerVel = GameClient()->m_aClients[Owner].m_Predicted.m_Vel; // px per tick
+
+		// aim at where you WILL be (lead) and compensate the drop of the projectile
+		const auto LeadAim = [&](float ProjectileSpeed, float Curvature) {
+			const float Ticks = OwnerDist / std::max(1.0f, ProjectileSpeed / 50.0f);
+			vec2 Aim = OwnerPos + OwnerVel * Ticks - DummyPos;
+			const float Length = length(Aim);
+			Aim.y -= Curvature / 10000.0f * Length * Length;
+			return Aim;
+		};
+
+		// How real DDNet block players fight (see the DDNet wiki):
+		//  - the hammer unfreezes, pushes sideways + up (never down): hit from the side opposite to the freeze
+		//  - the grenade explosion pushes away from the blast: from the same side it throws you towards the freeze
+		//  - the shotgun and the hook PULL the target towards you: only useful when freeze lies between us
+		//    (then the target is dragged through it); otherwise they would pull you away from the freeze
+		//  - a hook on a tee lasts ~1.25 s and is weak against a tee that stands on the ground
+		const bool Drag = LOS && FreezeBetween(DummyPos, OwnerPos);
+		if(g_Config.m_TcBotWeapons)
 		{
-			vec2 Aim = OwnerPos - DummyPos;
-			if(OwnerDist < 70.0f)
-				UseWeapon(Want, Dummy, WEAPON_HAMMER, Aim);
-			else if(OwnerDist <= 380.0f && HasWeapon(Dummy, WEAPON_SHOTGUN))
-				UseWeapon(Want, Dummy, WEAPON_SHOTGUN, Aim); // pulls you into hammer range
-			else if(OwnerDist >= 120.0f && OwnerDist <= 350.0f && HasWeapon(Dummy, WEAPON_GRENADE))
+			if(LOS)
 			{
-				Aim.y -= OwnerDist * 0.08f; // grenade drops
-				UseWeapon(Want, Dummy, WEAPON_GRENADE, Aim);
+				if(OwnerDist < 70.0f)
+					UseWeapon(Want, Dummy, WEAPON_HAMMER, OwnerPos - DummyPos);
+				else if(Drag && OwnerDist <= 400.0f && HasWeapon(Dummy, WEAPON_SHOTGUN))
+					UseWeapon(Want, Dummy, WEAPON_SHOTGUN, LeadAim(Tune.m_ShotgunSpeed, Tune.m_ShotgunCurvature));
+				else if(OwnerDist >= 90.0f && OwnerDist <= 480.0f && HasWeapon(Dummy, WEAPON_GRENADE))
+					UseWeapon(Want, Dummy, WEAPON_GRENADE, LeadAim(Tune.m_GrenadeSpeed, Tune.m_GrenadeCurvature));
 			}
-			else if(OwnerDist <= 450.0f && HasWeapon(Dummy, WEAPON_GUN))
-				UseWeapon(Want, Dummy, WEAPON_GUN, Aim);
 		}
-		else if(!g_Config.m_TcBotWeapons && OwnerDist < 70.0f && LineClear(DummyPos, OwnerPos))
+		else if(OwnerDist < 70.0f && LOS)
 		{
 			UseWeapon(Want, Dummy, WEAPON_HAMMER, OwnerPos - DummyPos);
 		}
 
-		// hook the owner: drags you into hammer range (hook + hammer combo)
-		if(OwnerDist > 40.0f && OwnerDist < HookReach() && LineClear(DummyPos, OwnerPos))
+		// ---- hook: to drag you through freeze, or to close a big gap (not to pull you away from the freeze) ----
+		const CNetObj_Character &DummyCur = GameClient()->m_Snap.m_aCharacters[Dummy].m_Cur;
+		const bool HookedOwner = DummyCur.m_HookState == HOOK_GRABBED && DummyCur.m_HookedPlayer == Owner;
+		const bool WantHook = LOS && OwnerDist > 40.0f && OwnerDist < HookReach() && (Drag || OwnerDist > (HookedOwner ? 110.0f : 170.0f));
+		if(WantHook)
 		{
-			const CNetObj_Character &DummyCur = GameClient()->m_Snap.m_aCharacters[Dummy].m_Cur;
 			// let go of a wall first, otherwise the hook never switches to the owner
 			Want.m_Hook = !(DummyCur.m_HookState == HOOK_GRABBED && DummyCur.m_HookedPlayer != Owner);
-			Want.m_Aim = OwnerPos - DummyPos; // the hook and the weapon share one aim
+			// the aim only matters at the moment the hook is thrown; afterwards the weapon aim (with lead) is kept
+			if(DummyCur.m_HookState == HOOK_IDLE || DummyCur.m_HookState == HOOK_RETRACTED)
+				Want.m_Aim = OwnerPos - DummyPos;
+			if(Drag)
+				Want.m_Dir = 0; // stay put and let the hook drag you across
+		}
+
+		// ---- evasion: jump when you aim at the bot, and hop around while fighting at range ----
+		const float OwnerAngle = GameClient()->m_Snap.m_aCharacters[Owner].m_Cur.m_Angle / 256.0f;
+		const float AngleToBot = std::atan2(DummyPos.y - OwnerPos.y, DummyPos.x - OwnerPos.x);
+		const bool AimedAt = std::abs(std::remainder(AngleToBot - OwnerAngle, 2.0f * pi)) < 0.2f && OwnerDist > 90.0f && OwnerDist < 650.0f;
+		if(AimedAt && Now > m_DodgeUntil)
+		{
+			m_DodgeUntil = Now + Freq * 2 / 5;
+			Want.m_Jump = true;
+		}
+		else if(OwnerDist > 100.0f && OwnerDist < 350.0f && Now > m_NextStrafe)
+		{
+			m_NextStrafe = Now + (5 + rand() % 8) * Freq / 10;
+			Want.m_Jump = true;
 		}
 		break;
 	}
@@ -1084,9 +1324,8 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 	case MODE_FLY:
 	{
 		// "fly with the bot": the bot flies / runs to where you aim and drags you along on its hook
-		const CNetObj_PlayerInput &OwnerInput = GameClient()->m_Controls.m_aInputData[g_Config.m_ClDummy];
-		vec2 AimDir((float)OwnerInput.m_TargetX, (float)OwnerInput.m_TargetY);
-		AimDir = length(AimDir) > 1.0f ? normalize(AimDir) : vec2(1.0f, 0.0f);
+		const float OwnerAngle = GameClient()->m_Snap.m_aCharacters[Owner].m_Cur.m_Angle / 256.0f;
+		const vec2 AimDir(std::cos(OwnerAngle), std::sin(OwnerAngle));
 		const bool Throw = m_FlyThrow;
 		if(Now - m_ModeStart > (Throw ? 3 : 120) * Freq)
 		{
@@ -1215,7 +1454,7 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 	case MODE_IDLE:
 	default:
 		if(g_Config.m_TcBotAutoFollow && OwnerDist > g_Config.m_TcBotFollowDistance)
-			GoTo(Want, Dummy, OwnerPos, g_Config.m_TcBotFollowDistance * 0.5f);
+			GoTo(Want, Dummy, OwnerPos + Formation(), g_Config.m_TcBotFollowDistance * 0.5f);
 		else
 		{
 			Navigate(Want, Dummy, DummyPos, 8.0f);
@@ -1249,7 +1488,7 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 	// ---- stuck detection: wants to move, but the position does not change ----
 	if(Now - m_StuckRefTime > 3 * Freq / 2)
 	{
-		const bool Trying = Want.m_Dir != 0 && !Want.m_Hook;
+		const bool Trying = (Want.m_Dir != 0 && !Want.m_Hook) || m_DangerBlocked;
 		const float Moved = distance(DummyPos, m_StuckRefPos);
 		if(Trying && Moved < 20.0f && m_Mode != MODE_STAY)
 		{
@@ -1257,12 +1496,15 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 			m_Path.clear();
 			m_PathTime = 0; // plan a new route
 			m_UnstuckUntil = Now + Freq * 7 / 10;
-			m_UnstuckDir = (m_StuckLevel % 2) ? -Want.m_Dir : Want.m_Dir; // try the other way first
-			if(m_StuckLevel >= 4)
+			const int Heading = Want.m_Dir != 0 ? Want.m_Dir : (OwnerPos.x > DummyPos.x ? 1 : -1);
+			m_UnstuckDir = (m_StuckLevel % 2) ? -Heading : Heading; // try the other way first
+			if(m_StuckLevel >= 6)
 			{
+				// give up the current task, but keep working (autonomous mode goes on)
 				m_StuckLevel = 0;
-				SetMode(MODE_STAY);
-				Say("Застрял, не могу пройти. Подойди и помоги!");
+				if(m_Mode != MODE_IDLE)
+					SetMode(MODE_IDLE);
+				Say("Застрял, не могу пройти. Подойди ближе или помоги!");
 			}
 		}
 		else if(Moved > 60.0f || !Trying)
@@ -1285,6 +1527,14 @@ bool CBot::ControlDummy(CNetObj_PlayerInput &Input)
 				Want.m_Aim = Anchor - DummyPos;
 			}
 		}
+	}
+
+	if(g_Config.m_TcBotDebug)
+	{
+		const CNetObj_Character &DummyCur = GameClient()->m_Snap.m_aCharacters[Dummy].m_Cur;
+		str_format(m_aDebug, sizeof(m_aDebug), "mode %s | dist %.0f | route %d/%d | stuck %d | danger %d | hookstate %d | weapon %d (want %d fire %d) | dir %d jump %d hook %d",
+			ModeName(), OwnerDist, (int)m_PathIndex, (int)m_Path.size(), m_StuckLevel, m_DangerBlocked ? 1 : 0, DummyCur.m_HookState, DummyCur.m_Weapon,
+			Want.m_Weapon, Want.m_Fire ? 1 : 0, Want.m_Dir, Want.m_Jump ? 1 : 0, Want.m_Hook ? 1 : 0);
 	}
 
 	Apply(Input, Want);

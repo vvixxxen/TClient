@@ -1,6 +1,7 @@
 #ifndef GAME_CLIENT_COMPONENTS_TCLIENT_BOT_H
 #define GAME_CLIENT_COMPONENTS_TCLIENT_BOT_H
 
+#include <base/process.h>
 #include <base/vmath.h>
 
 #include <vector>
@@ -55,6 +56,13 @@ public:
 	bool LoadProfile() const;
 	void BindDefaultKeys() const;
 
+	// several bots: separate client processes that join the same server and help you
+	bool Standalone() const;
+	bool LaunchBots(int Count);
+	void KillBots();
+	int NumBots(); // running bot processes (finished ones are removed from the list)
+	const char *BotName() const;
+
 private:
 	struct SWant
 	{
@@ -98,15 +106,28 @@ private:
 
 	// flight / throw
 	bool m_FlyThrow = false;
+	int64_t m_NextStrafe = 0;
+	int64_t m_DodgeUntil = 0;
+	bool m_DangerBlocked = false; // the last step was blocked by freeze / death ahead
+	int64_t m_WeaponReqStart[NUM_WEAPONS] = {};
+	int64_t m_WeaponFailUntil[NUM_WEAPONS] = {};
+	int m_WeaponReqThisTick = -1;
+	char m_aDebug[320] = "";
 	bool m_PathJump = false; // the next waypoint is across a gap / freeze strip: jump instead of stopping
 
 	// liveliness
 	int64_t m_NextChatter = 0;
 	bool m_OwnerWasAlive = false;
 
+	// standalone bots
+	std::vector<PROCESS> m_vBots;
+	mutable int64_t m_LastChatSend = 0;
+
 	static void ConBot(IConsole::IResult *pResult, void *pUserData);
 
 	int OwnerId() const;
+	int TuneIndex() const;
+	vec2 Formation() const;
 	int DummyId() const;
 	bool IsFrozen(int ClientId) const;
 	bool IsDangerous(vec2 Pos) const;
@@ -117,13 +138,14 @@ private:
 	void Say(const char *pText) const;
 
 	void ReleaseAll(CNetObj_PlayerInput &Input);
-	bool HasWeapon(int ClientId, int Weapon) const;
-	void UseWeapon(SWant &Want, int ClientId, int Weapon, vec2 Aim) const;
+	bool HasWeapon(int ClientId, int Weapon);
+	void UseWeapon(SWant &Want, int ClientId, int Weapon, vec2 Aim);
 	int FindFreezeDirection(vec2 Pos) const;
+	bool FreezeBetween(vec2 A, vec2 B) const;
 	float HookReach() const;
 	bool DangerBelow(vec2 Pos, float MaxDist) const;
 	bool FindHookAnchor(vec2 Pos, vec2 Toward, bool Escape, vec2 &Anchor) const;
-	void Navigate(SWant &Want, int DummyCid, vec2 Target, float StopDist);
+	void Navigate(SWant &Want, int DummyCid, vec2 Target, float StopDist, bool AllowHook = true);
 	void GoTo(SWant &Want, int DummyCid, vec2 Target, float StopDist);
 	bool PlanPath(vec2 From, vec2 To, std::vector<vec2> &Out) const;
 	void Apply(CNetObj_PlayerInput &Input, const SWant &Want);
